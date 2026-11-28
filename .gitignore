@@ -1,0 +1,11 @@
+# Never commit the proprietary app or build outputs
+*.apk
+*.idsig
+*.dex
+build/
+keystore/
+*.jks
+*.log
+*.png
+*.jpg
+.DS_Store

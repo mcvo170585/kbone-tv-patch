@@ -7,7 +7,7 @@ Make a phone-only KBONE camera app usable on an Android TV with a normal remote 
 ## Quick start
 
 1. Put your official `KBONE.apk` somewhere safe (it is not committed here).
-2. Read [docs/PATCHES.md](docs/PATCHES.md) — every change this patch makes.
+2. Read [PATCHES.md](PATCHES.md) — every change this patch makes.
 3. Build following [scripts/build.sh](scripts/build.sh) (apktool + JDK + Android SDK build-tools).
 4. Install on your own TV:
 
@@ -58,9 +58,9 @@ Behaviour, not a unit test:
 ```
 src/com/kbvision/android/kbone/TvMouse.java   virtual mouse (Java, compiled to dex)
 src/com/kbvision/android/kbone/TvMouseTest.java
-docs/PATCHES.md                              exact smali/resource changes
-docs/FINDINGS.md                             reverse-engineering notes (REA)
-docs/superpowers/                            design and implementation plan
+PATCHES.md                              exact smali/resource changes
+FINDINGS.md                             reverse-engineering notes (REA)
+2026-11-28-*-design.md / 2026-11-28-*-plan.md   design and implementation plan
 scripts/build.sh                             build checklist
 ```
 
@@ -72,5 +72,5 @@ scripts/build.sh                             build checklist
 
 ## Read more
 
-- [docs/PATCHES.md](docs/PATCHES.md)
-- [docs/FINDINGS.md](docs/FINDINGS.md)
+- [PATCHES.md](PATCHES.md)
+- [FINDINGS.md](FINDINGS.md)

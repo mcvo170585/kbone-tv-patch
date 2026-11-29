@@ -3,6 +3,7 @@
 Make a phone-only KBONE camera app usable on an Android TV with a normal remote — full-screen 16:9, a virtual mouse driven by DPAD, and standard BACK/HOME exit.
 
 > Personal-use patch for a KBONE app **you already own**. This repository contains only the patch source, notes and docs. It does **not** contain KBONE's APK, DEX, resources, icons or any proprietary asset. You must supply your own `KBONE.apk` to build.
+<img width="1920" height="1080" alt="tv-fixed-20261129-203638" src="https://github.com/user-attachments/assets/8a07c446-2fed-4ee1-be1e-0332a9edfd79" />
 
 ## Quick start
 

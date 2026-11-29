@@ -51,9 +51,23 @@ Compiled from `src/com/kbvision/android/kbone/TvMouse.java`; added to the rebuil
 
 ### TvMouse behaviour
 
-- `Application.ActivityLifecycleCallbacks` installs a `Window.Callback` proxy per Activity.
-- DPAD_LEFT/RIGHT/UP/DOWN move a visible cursor by 120px, interpolated over 16ms frames.
+- `Application.ActivityLifecycleCallbacks` installs a `Window.Callback` proxy and a full-screen
+  `CursorView` overlay on **every** Activity of the app (login, home, device list, live view).
+- One short DPAD press moves the cursor **20px** (fixed, not density-scaled); the same press
+  starts a frame loop that accelerates while the key is held: 0.80×screen-width px/s up to
+  1.90×screen-width px/s, +0.50×screen-width px/s². Releasing stops immediately.
+- The loop runs on `View.postOnAnimation` (one step per display frame) and invalidates only the
+  union of the old/new cursor discs — no full-screen redraw, like the Facebook Watch TV cursor.
 - DPAD_CENTER dispatches ACTION_DOWN/UP at the cursor; long-press starts a drag with ACTION_MOVE each frame.
-- At the top/bottom edge, DPAD_UP/DOWN dispatch a swipe gesture, scrolling content both ways.
+- At the top/bottom edge, holding DPAD_UP/DOWN dispatches a swipe every 90ms, scrolling content
+  continuously in both directions (no longer one swipe per key repeat).
+- On the live-view screen (`*MediaPlay*`) the cursor **hides itself after 2.5s without input** and
+  reappears on the next DPAD/OK press; every other screen keeps it visible.
+- BACK on live view is consumed on both DOWN and UP and only calls `finish()`.
+- The app still restarts itself through `SplashActivity` (`CLEAR_TASK`) after live ends; on such a
+  restart (front door already shown once) the splash window is painted black instead of the
+  portrait splash layout.
+- On the front door, every camera card's `content` is clamped to the visible height of
+  `device_list` (16px bottom margin), so the card no longer runs past the bottom of the TV.
 - When `EditText` has focus, all key events are delegated to the original callback so the IME still works.
 - BACK on `MediaPlayActivity` and `MainActivity` finishes the Activity; every other key/button is delegated untouched.

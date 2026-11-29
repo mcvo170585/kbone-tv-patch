@@ -27,9 +27,12 @@ fi
 rm -rf "$WORK/classes" "$WORK/dex"
 mkdir -p "$WORK/classes" "$WORK/dex"
 javac -source 8 -target 8 -cp "$PLATFORM" \
-  -d "$WORK/classes" "$REPO_ROOT/src/com/kbvision/android/kbone/TvMouse.java"
+  -d "$WORK/classes" "$REPO_ROOT/TvMouse.java"
+# All .class files, including the anonymous inner classes (TvMouse$1, ...);
+# passing only TvMouse.class produces a dex that crashes with
+# NoClassDefFoundError: Lcom/kbvision/android/kbone/TvMouse$1;
 "$BUILD_TOOLS/d8" --min-api 21 --lib "$PLATFORM" \
-  --output "$WORK/dex" "$WORK/classes/com/kbvision/android/kbone/TvMouse.class"
+  --output "$WORK/dex" "$WORK"/classes/com/kbvision/android/kbone/*.class
 
 # 3. rebuild, append dex, align, sign
 java -jar "$JAR" b -o "$WORK/patched-unsigned.apk" "$WORK/decoded"

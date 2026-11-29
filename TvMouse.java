@@ -5,8 +5,12 @@ import android.app.Application;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
 import android.view.ActionMode;
 import android.view.KeyEvent;
 import android.view.Menu;
@@ -20,39 +24,97 @@ import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 
-/** TV virtual mouse: DPAD moves a cursor, OK taps at the cursor position. */
+/**
+ * TV virtual mouse.
+ *
+ * Motion is modelled on the Facebook Watch TV cursor (TV Bro): a short press is
+ * one precise 60dp step, holding a direction accelerates up to a capped speed,
+ * releasing stops immediately, and reaching the top/bottom edge keeps scrolling
+ * while the key is held. Movement runs once per display frame via
+ * {@link View#postOnAnimation(Runnable)} and only the cursor's dirty rectangles
+ * are invalidated, so it stays light on a TV GPU.
+ */
 public final class TvMouse {
-    private static final float STEP = 120f;
-    private static final float EDGE = 140f;
+    /** Distance of one short press, in pixels (not density-scaled). */
+    private static final float STEP_PX = 20f;
+    /** Hide the cursor after this long without input on the live-view screen. */
+    private static final long IDLE_HIDE_MS = 2500L;
+    /** Band at the top/bottom edge where holding starts auto-scrolling, in dp. */
+    private static final float EDGE_DP = 40f;
     private static final long LONG_PRESS_MS = 500L;
+    /** Minimum time between two edge swipes while a direction is held. */
+    private static final long EDGE_SCROLL_INTERVAL_MS = 90L;
+    private static final float CURSOR_RADIUS = 22f;
 
     private static float sX = 0f;
     private static float sY = 0f;
-    private static float sTargetX = 0f;
-    private static float sTargetY = 0f;
     private static int sScreenW = 1920;
     private static int sScreenH = 1080;
-    private static Window.Callback sOrig;
-    private static View sCursorView;
+    private static float sStepPx = 60f;
+    private static float sEdgePx = 140f;
+    /** px/s at key-down, px/s cap while held, px/s^2 ramp. */
+    private static float sMinSpeed = 1536f;
+    private static float sMaxSpeed = 3648f;
+    private static float sAccel = 960f;
+    private static float sSpeed = 0f;
+    private static int sDirX = 0;
+    private static int sDirY = 0;
+    private static long sLastFrame = 0L;
+    private static long sLastEdgeScroll = 0L;
+    private static boolean sLoopScheduled = false;
     private static boolean sDragging = false;
-    private static Handler sLongPressHandler;
-    private static Handler sAnimHandler;
-    private static boolean sAnimating = false;
     private static boolean sInit = false;
+    private static Window.Callback sOrig;
     private static Window.Callback sDragCallback;
-    private static final Runnable ANIM = new Runnable() {
+    private static Window.Callback sHeldCallback;
+    private static View sCursorView;
+    private static Handler sLongPressHandler;
+    /** Live view: the cursor only appears while the remote is in use. */
+    private static boolean sAutoHide = false;
+    /** True once the front door has been shown, so a later splash is an app restart. */
+    private static boolean sMainSeen = false;
+    private static final Handler sHideHandler = new Handler();
+    private static final Runnable HIDE_CURSOR = new Runnable() {
         @Override public void run() {
-            float dx = sTargetX - sX, dy = sTargetY - sY;
-            if (Math.abs(dx) < 1f && Math.abs(dy) < 1f) {
-                sX = sTargetX; sY = sTargetY; sAnimating = false;
-                if (sCursorView != null) sCursorView.invalidate();
-                return;
+            if (!sAutoHide || sDragging || sDirX != 0 || sDirY != 0) return;
+            if (sCursorView != null) sCursorView.setVisibility(View.GONE);
+        }
+    };
+
+    private static final Runnable FRAME = new Runnable() {
+        @Override public void run() {
+            sLoopScheduled = false;
+            if ((sDirX == 0 && sDirY == 0) || sCursorView == null) return;
+
+            long now = SystemClock.uptimeMillis();
+            long dt = sLastFrame == 0L ? 16L : now - sLastFrame;
+            if (dt < 1L) dt = 1L;
+            if (dt > 64L) dt = 64L;
+            sLastFrame = now;
+
+            float oldX = sX, oldY = sY;
+            if (sDragging) {
+                sX = clamp(sX + sDirX * 14f, 0f, sScreenW - 1f);
+                sY = clamp(sY + sDirY * 14f, 0f, sScreenH - 1f);
+                invalidateArea(oldX, oldY);
+                dragMove(sDragCallback != null ? sDragCallback : sHeldCallback);
+            } else {
+                sSpeed = Math.min(sMaxSpeed, sSpeed + sAccel * dt / 1000f);
+                float distance = sSpeed * dt / 1000f;
+                float nx = clamp(sX + sDirX * distance, 0f, sScreenW - 1f);
+                float ny = clamp(sY + sDirY * distance, 0f, sScreenH - 1f);
+                boolean blockedY = sDirY != 0 && Math.abs(ny - sY) < 0.01f;
+                sX = nx;
+                sY = ny;
+                invalidateArea(oldX, oldY);
+                if (blockedY && now - sLastEdgeScroll >= EDGE_SCROLL_INTERVAL_MS) {
+                    sLastEdgeScroll = now;
+                    if (sDirY < 0) autoScrollUp(sHeldCallback);
+                    else autoScrollDown(sHeldCallback);
+                }
             }
-            sX += dx * 0.35f;
-            sY += dy * 0.35f;
-            if (sCursorView != null) sCursorView.invalidate();
-            if (sDragging && sDragCallback != null) dragMove(sDragCallback);
-            sAnimHandler.postDelayed(this, 16L);
+
+            if (sDirX != 0 || sDirY != 0) scheduleFrame();
         }
     };
 
@@ -66,20 +128,46 @@ public final class TvMouse {
     public static float cursorY() { return sY; }
 
     public static void moveCursor(int dx, int dy) {
-        sTargetX = Math.max(0f, Math.min(sScreenW - 1, sTargetX + dx));
-        sTargetY = Math.max(0f, Math.min(sScreenH - 1, sTargetY + dy));
-        if (sCursorView == null) { // host stub test
-            sX = sTargetX; sY = sTargetY;
-            return;
-        }
-        if (!sAnimating) {
-            sAnimating = true;
-            sAnimHandler = new Handler();
-            sAnimHandler.post(ANIM);
-        }
+        sX = clamp(sX + dx, 0f, sScreenW - 1f);
+        sY = clamp(sY + dy, 0f, sScreenH - 1f);
+        invalidateArea(sX, sY);
     }
 
-    /** Swipe gesture: swipe up scrolls content down, swipe down scrolls it up. */
+    private static float clamp(float v, float lo, float hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    private static void scheduleFrame() {
+        if (sLoopScheduled || sCursorView == null) return;
+        sLoopScheduled = true;
+        sCursorView.postOnAnimation(FRAME);
+    }
+
+    private static void stopMoving() {
+        sDirX = 0;
+        sDirY = 0;
+        sSpeed = 0f;
+        sLastFrame = 0L;
+        sLoopScheduled = false;
+        if (sCursorView != null) sCursorView.removeCallbacks(FRAME);
+        scheduleHide();
+    }
+
+    /** Shows the cursor again (live view) and restarts the idle-hide timer. */
+    private static void showCursor() {
+        if (sCursorView != null && sCursorView.getVisibility() != View.VISIBLE) {
+            sCursorView.setVisibility(View.VISIBLE);
+            sCursorView.invalidate();
+        }
+        scheduleHide();
+    }
+
+    private static void scheduleHide() {
+        sHideHandler.removeCallbacks(HIDE_CURSOR);
+        if (sAutoHide) sHideHandler.postDelayed(HIDE_CURSOR, IDLE_HIDE_MS);
+    }
+
+    /** Replays a 1px swipe so the list under the cursor scrolls both ways. */
     private static void autoScroll(boolean down, Window.Callback cb) {
         if (cb == null) return;
         int cx = sScreenW / 2;
@@ -110,59 +198,78 @@ public final class TvMouse {
     private static boolean handleKeyInternal(Activity activity, KeyEvent ev, Window.Callback orig) {
         View focus = activity.getCurrentFocus();
         if (focus instanceof EditText) return false; // let the IME receive DPAD/keys
+        if (ev.getAction() == KeyEvent.ACTION_DOWN) showCursor();
 
         int key = ev.getKeyCode();
         int action = ev.getAction();
+        int dx = 0, dy = 0;
         switch (key) {
-            case KeyEvent.KEYCODE_DPAD_LEFT:
-                if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_MULTIPLE) {
-                    moveCursor((int) -STEP, 0);
-                    if (sDragging) dragMove(orig);
-                }
-                return true;
-            case KeyEvent.KEYCODE_DPAD_RIGHT:
-                if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_MULTIPLE) {
-                    moveCursor((int) STEP, 0);
-                    if (sDragging) dragMove(orig);
-                }
-                return true;
-            case KeyEvent.KEYCODE_DPAD_UP:
-                if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_MULTIPLE) {
-                    moveCursor(0, (int) -STEP);
-                    if (sDragging) dragMove(orig);
-                    if (sTargetY <= EDGE) autoScrollUp(orig);
-                }
-                return true;
-            case KeyEvent.KEYCODE_DPAD_DOWN:
-                if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_MULTIPLE) {
-                    moveCursor(0, (int) STEP);
-                    if (sDragging) dragMove(orig);
-                    if (sTargetY >= sScreenH - EDGE) autoScrollDown(orig);
-                }
-                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT: dx = -1; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: dx = 1; break;
+            case KeyEvent.KEYCODE_DPAD_UP: dy = -1; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: dy = 1; break;
             case KeyEvent.KEYCODE_DPAD_CENTER:
-                if (action == KeyEvent.ACTION_DOWN) {
-                    sDragCallback = orig;
-                    sLongPressHandler = new Handler();
-                    sLongPressHandler.postDelayed(new Runnable() {
-                        @Override public void run() {
-                            sDragging = true;
-                            dragStart(sDragCallback);
-                        }
-                    }, LONG_PRESS_MS);
-                } else if (action == KeyEvent.ACTION_UP) {
-                    if (sLongPressHandler != null) sLongPressHandler.removeCallbacksAndMessages(null);
-                    if (sDragging) { dragEnd(orig); sDragging = false; sDragCallback = null; }
-                    else tap(orig);
-                }
-                return true;
+                return handleCenterKey(action, orig);
             default:
                 return false;
         }
+
+        if (action == KeyEvent.ACTION_DOWN) {
+            boolean fresh = ev.getRepeatCount() == 0;
+            if (fresh) {
+                // Short press: exactly one 60dp step, then accelerate while held.
+                sX = clamp(sX + dx * sStepPx, 0f, sScreenW - 1f);
+                sY = clamp(sY + dy * sStepPx, 0f, sScreenH - 1f);
+                sSpeed = sMinSpeed;
+                sLastFrame = 0L;
+                sLastEdgeScroll = 0L;
+                invalidateArea(sX, sY);
+            }
+            sDirX = dx;
+            sDirY = dy;
+            sHeldCallback = orig;
+            scheduleFrame();
+            return true;
+        }
+        if (action == KeyEvent.ACTION_UP) {
+            stopMoving();
+            return true;
+        }
+        if (action == KeyEvent.ACTION_MULTIPLE) {
+            sDirX = dx;
+            sDirY = dy;
+            sHeldCallback = orig;
+            scheduleFrame();
+            return true;
+        }
+        return true;
+    }
+
+    private static boolean handleCenterKey(int action, Window.Callback orig) {
+        if (action == KeyEvent.ACTION_DOWN) {
+            sDragCallback = orig;
+            sLongPressHandler = new Handler();
+            sLongPressHandler.postDelayed(new Runnable() {
+                @Override public void run() {
+                    sDragging = true;
+                    dragStart(sDragCallback);
+                }
+            }, LONG_PRESS_MS);
+        } else if (action == KeyEvent.ACTION_UP) {
+            if (sLongPressHandler != null) sLongPressHandler.removeCallbacksAndMessages(null);
+            if (sDragging) {
+                dragEnd(orig);
+                sDragging = false;
+                sDragCallback = null;
+            } else {
+                tap(orig);
+            }
+        }
+        return true;
     }
 
     private static MotionEvent ev(int action, float x, float y) {
-        long now = android.os.SystemClock.uptimeMillis();
+        long now = SystemClock.uptimeMillis();
         return MotionEvent.obtain(now, now, action, x, y, 0);
     }
 
@@ -197,6 +304,28 @@ public final class TvMouse {
         up.recycle();
     }
 
+    /** Invalidate only the union of the old and the new cursor disc. */
+    private static void invalidateArea(float oldX, float oldY) {
+        View v = sCursorView;
+        if (v == null) return;
+        float r = CURSOR_RADIUS + 4f;
+        int left = (int) Math.max(0f, Math.min(oldX, sX) - r);
+        int top = (int) Math.max(0f, Math.min(oldY, sY) - r);
+        int right = (int) Math.min(v.getWidth(), Math.max(oldX, sX) + r + 1f);
+        int bottom = (int) Math.min(v.getHeight(), Math.max(oldY, sY) + r + 1f);
+        if (right > left && bottom > top) v.invalidate(left, top, right, bottom);
+    }
+
+    private static void updateMetrics(Activity activity) {
+        DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+        sStepPx = STEP_PX;
+        sEdgePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, EDGE_DP, dm);
+        // Scale the motion with the TV width, like the Facebook Watch cursor.
+        sMinSpeed = sScreenW * 0.80f;
+        sMaxSpeed = sScreenW * 1.90f;
+        sAccel = sScreenW * 0.50f;
+    }
+
     private static void installOn(final Activity activity) {
         final Window window = activity.getWindow();
         if (window == null) return;
@@ -209,12 +338,32 @@ public final class TvMouse {
                 : activity.getResources().getDisplayMetrics().widthPixels;
         sScreenH = decor.getHeight() > 0 ? decor.getHeight()
                 : activity.getResources().getDisplayMetrics().heightPixels;
+        updateMetrics(activity);
         if (!sInit) {
             sInit = true;
-            sTargetX = sScreenW / 2f;
-            sTargetY = sScreenH / 2f;
-            sX = sTargetX;
-            sY = sTargetY;
+            sX = sScreenW / 2f;
+            sY = sScreenH / 2f;
+        } else {
+            sX = clamp(sX, 0f, sScreenW - 1f);
+            sY = clamp(sY, 0f, sScreenH - 1f);
+        }
+        String activityName = activity.getClass().getName();
+        if (activityName.contains("SplashActivity") && sMainSeen) {
+            // Leaving live makes the app restart itself through SplashActivity
+            // (CLEAR_TASK). Black it out instead of flashing the portrait splash.
+            activity.getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+            decor.setVisibility(View.INVISIBLE);
+        }
+        if (activityName.contains("easy4ip.MainActivity")) {
+            sMainSeen = true;
+            decor.postDelayed(new Runnable() {
+                @Override public void run() { fitCameraItems(activity); }
+            }, 800L);
+        }
+        sAutoHide = activityName.contains("MediaPlay");
+        if (!sAutoHide) {
+            sHideHandler.removeCallbacks(HIDE_CURSOR);
+            if (sCursorView != null) sCursorView.setVisibility(View.VISIBLE);
         }
         if (activity.getClass().getName().contains("MediaPlay")) {
             decor.postDelayed(new Runnable() {
@@ -242,6 +391,54 @@ public final class TvMouse {
                         FrameLayout.LayoutParams.MATCH_PARENT));
                 cursor.setZ(10000f);
                 ((FrameLayout) decor).addView(cursor);
+            }
+        }
+    }
+
+    /**
+     * The camera card is sized for a phone and runs past the bottom of the TV.
+     * Clamp each card's content to the visible area of the device list.
+     */
+    private static void fitCameraItems(final Activity activity) {
+        View decor = activity.getWindow().getDecorView();
+        int listId = activity.getResources().getIdentifier("device_list", "id", activity.getPackageName());
+        View list = decor.findViewById(listId);
+        if (!(list instanceof ViewGroup)) return;
+        final ViewGroup rv = (ViewGroup) list;
+        if ("tv_fit_attached".equals(rv.getTag())) {
+            shrinkCardContents(activity, rv);
+            return;
+        }
+        rv.setTag("tv_fit_attached");
+        rv.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                                 int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                shrinkCardContents(activity, rv);
+            }
+        });
+        shrinkCardContents(activity, rv);
+    }
+
+    private static void shrinkCardContents(Activity activity, ViewGroup rv) {
+        int contentId = activity.getResources().getIdentifier("content", "id", activity.getPackageName());
+        if (contentId == 0 || rv.getHeight() <= 0) return;
+        int[] rvLoc = new int[2];
+        rv.getLocationInWindow(rvLoc);
+        int visibleBottom = rvLoc[1] + rv.getHeight();
+        for (int i = 0; i < rv.getChildCount(); i++) {
+            View item = rv.getChildAt(i);
+            View content = item.findViewById(contentId);
+            if (content == null) continue;
+            int[] cLoc = new int[2];
+            content.getLocationInWindow(cLoc);
+            // Keep a small margin so the card's rounded bottom edge stays visible.
+            int maxHeight = visibleBottom - cLoc[1] - 16;
+            if (maxHeight > 0 && content.getHeight() > maxHeight + 1) {
+                ViewGroup.LayoutParams lp = content.getLayoutParams();
+                if (lp != null) {
+                    lp.height = maxHeight;
+                    content.setLayoutParams(lp);
+                }
             }
         }
     }
@@ -300,8 +497,11 @@ public final class TvMouse {
                         sOrig = ((MouseCallback) cb).orig;
                         sScreenW = decor.getWidth() > 0 ? decor.getWidth() : sScreenW;
                         sScreenH = decor.getHeight() > 0 ? decor.getHeight() : sScreenH;
-                        sTargetX = Math.min(sTargetX, sScreenW - 1);
-                        sTargetY = Math.min(sTargetY, sScreenH - 1);
+                        updateMetrics(activity);
+                        sX = clamp(sX, 0f, sScreenW - 1f);
+                        sY = clamp(sY, 0f, sScreenH - 1f);
+                        sAutoHide = activity.getClass().getName().contains("MediaPlay");
+                        showCursor();
                         cursor.invalidate();
                     } else {
                         installOn(activity);
@@ -309,10 +509,11 @@ public final class TvMouse {
                 }
             });
         }
-        @Override public void onActivityPaused(Activity activity) {}
+        @Override public void onActivityPaused(Activity activity) { stopMoving(); }
         @Override public void onActivityStopped(Activity activity) {}
         @Override public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
         @Override public void onActivityDestroyed(Activity activity) {
+            stopMoving();
             View decor = activity.getWindow().getDecorView();
             View cursor = decor.findViewWithTag("tv_mouse_cursor");
             if (cursor != null && cursor.getParent() instanceof ViewGroup) {
@@ -321,6 +522,7 @@ public final class TvMouse {
             if (cursor == sCursorView) sCursorView = null;
             sDragging = false;
             sDragCallback = null;
+            sHeldCallback = null;
         }
     }
 
@@ -330,9 +532,17 @@ public final class TvMouse {
         MouseCallback(Window.Callback o, Activity a) { orig = o; activity = a; }
 
         @Override public boolean dispatchKeyEvent(KeyEvent ev) {
-            if (ev.getKeyCode() == KeyEvent.KEYCODE_BACK && ev.getAction() == KeyEvent.ACTION_UP) {
+            if (ev.getKeyCode() == KeyEvent.KEYCODE_BACK) {
                 String cls = activity.getClass().getName();
-                if (cls.contains("MediaPlay") || cls.contains("easy4ip.MainActivity")) {
+                if (cls.contains("MediaPlay")) {
+                    // Consume BACK on DOWN as well: if the app sees the key it runs its
+                    // own leave-live routine, which restarts the process through
+                    // SplashActivity (CLEAR_TASK) and flashes the portrait splash.
+                    // A plain finish lets the MainActivity underneath resume untouched.
+                    if (ev.getAction() == KeyEvent.ACTION_UP) activity.finish();
+                    return true;
+                }
+                if (cls.contains("easy4ip.MainActivity") && ev.getAction() == KeyEvent.ACTION_UP) {
                     activity.finish();
                     return true;
                 }

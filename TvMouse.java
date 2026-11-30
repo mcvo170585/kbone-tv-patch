@@ -17,6 +17,8 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.SearchEvent;
+import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -36,7 +38,7 @@ import android.widget.FrameLayout;
  */
 public final class TvMouse {
     /** Distance of one short press, in pixels (not density-scaled). */
-    private static final float STEP_PX = 20f;
+    private static final float STEP_PX = 10f;
     /** Hide the cursor after this long without input on the live-view screen. */
     private static final long IDLE_HIDE_MS = 2500L;
     /** Band at the top/bottom edge where holding starts auto-scrolling, in dp. */
@@ -73,6 +75,8 @@ public final class TvMouse {
     private static boolean sAutoHide = false;
     /** True once the front door has been shown, so a later splash is an app restart. */
     private static boolean sMainSeen = false;
+    /** True while BACK is taking the live view back to the front door. */
+    private static boolean sLeavingLive = false;
     private static final Handler sHideHandler = new Handler();
     private static final Runnable HIDE_CURSOR = new Runnable() {
         @Override public void run() {
@@ -217,7 +221,7 @@ public final class TvMouse {
         if (action == KeyEvent.ACTION_DOWN) {
             boolean fresh = ev.getRepeatCount() == 0;
             if (fresh) {
-                // Short press: exactly one 60dp step, then accelerate while held.
+                // Short press: one fixed step, then accelerate while held.
                 sX = clamp(sX + dx * sStepPx, 0f, sScreenW - 1f);
                 sY = clamp(sY + dy * sStepPx, 0f, sScreenH - 1f);
                 sSpeed = sMinSpeed;
@@ -333,6 +337,9 @@ public final class TvMouse {
         if (orig == null || orig instanceof MouseCallback) return;
         sOrig = orig;
         window.setCallback(new MouseCallback(orig, activity));
+        // No window fades: every transition here is white-to-white, and a fade
+        // would cross-fade through the black backdrop behind the windows.
+        window.setWindowAnimations(0);
         View decor = window.getDecorView();
         sScreenW = decor.getWidth() > 0 ? decor.getWidth()
                 : activity.getResources().getDisplayMetrics().widthPixels;
@@ -350,12 +357,16 @@ public final class TvMouse {
         String activityName = activity.getClass().getName();
         if (activityName.contains("SplashActivity") && sMainSeen) {
             // Leaving live makes the app restart itself through SplashActivity
-            // (CLEAR_TASK). Black it out instead of flashing the portrait splash.
-            activity.getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
-            decor.setVisibility(View.INVISIBLE);
+            // (CLEAR_TASK). Cover its portrait layout with white instead of hiding
+            // the decor view: an INVISIBLE decor makes some TVs show the black
+            // window underneath.
+            whiteOut(activity);
         }
         if (activityName.contains("easy4ip.MainActivity")) {
             sMainSeen = true;
+            // The front door is white; keep the window itself white behind it.
+            window.setBackgroundDrawable(new ColorDrawable(Color.WHITE));
+            coverFrontDoor(activity);
             decor.postDelayed(new Runnable() {
                 @Override public void run() { fitCameraItems(activity); }
             }, 800L);
@@ -392,6 +403,63 @@ public final class TvMouse {
                 cursor.setZ(10000f);
                 ((FrameLayout) decor).addView(cursor);
             }
+        }
+    }
+
+    /**
+     * Opaque white cover over a window whose content (a video surface) goes black.
+     * The surfaces are hidden too, so the released video layer cannot punch a black
+     * hole through the cover on TVs that composite video in a separate plane.
+     */
+    private static void whiteOut(Activity activity) {
+        Window window = activity.getWindow();
+        if (window == null) return;
+        window.setBackgroundDrawable(new ColorDrawable(Color.WHITE));
+        View decor = window.getDecorView();
+        if (!(decor instanceof FrameLayout)) return;
+        FrameLayout root = (FrameLayout) decor;
+        hideSurfaces(root);
+        if (root.findViewWithTag("tv_exit_cover") != null) return;
+        View cover = new View(activity);
+        cover.setTag("tv_exit_cover");
+        cover.setBackgroundColor(Color.WHITE);
+        root.addView(cover, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        cover.bringToFront();
+    }
+
+    /**
+     * The camera preview surface was disconnected while the live view was open.
+     * Cover the first resumed frames so the black surface is never visible, then
+     * uncover the front door.
+     */
+    private static void coverFrontDoor(Activity activity) {
+        if (!sLeavingLive) return;
+        sLeavingLive = false;
+        whiteOut(activity);
+        activity.getWindow().getDecorView().postDelayed(new Runnable() {
+            @Override public void run() { removeCover(activity); }
+        }, 700L);
+    }
+
+    private static void removeCover(Activity activity) {
+        Window window = activity.getWindow();
+        if (window == null) return;
+        View decor = window.getDecorView();
+        if (!(decor instanceof FrameLayout)) return;
+        View cover = decor.findViewWithTag("tv_exit_cover");
+        if (cover != null) ((FrameLayout) decor).removeView(cover);
+    }
+
+    private static void hideSurfaces(View v) {
+        if (v instanceof SurfaceView || v instanceof TextureView) {
+            v.setVisibility(View.INVISIBLE);
+            return;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) hideSurfaces(g.getChildAt(i));
         }
     }
 
@@ -501,6 +569,9 @@ public final class TvMouse {
                         sX = clamp(sX, 0f, sScreenW - 1f);
                         sY = clamp(sY, 0f, sScreenH - 1f);
                         sAutoHide = activity.getClass().getName().contains("MediaPlay");
+                        if (activity.getClass().getName().contains("easy4ip.MainActivity")) {
+                            coverFrontDoor(activity);
+                        }
                         showCursor();
                         cursor.invalidate();
                     } else {
@@ -538,8 +609,24 @@ public final class TvMouse {
                     // Consume BACK on DOWN as well: if the app sees the key it runs its
                     // own leave-live routine, which restarts the process through
                     // SplashActivity (CLEAR_TASK) and flashes the portrait splash.
-                    // A plain finish lets the MainActivity underneath resume untouched.
-                    if (ev.getAction() == KeyEvent.ACTION_UP) activity.finish();
+                    // A plain finish lets the MainActivity underneath resume, but its
+                    // camera surface was disconnected and starts black. Cover this
+                    // window in white, let the cover actually reach the screen, then
+                    // finish so the front door is revealed under the white frame.
+                    if (ev.getAction() == KeyEvent.ACTION_DOWN) {
+                        stopMoving();
+                        sLeavingLive = true;
+                        whiteOut(activity);
+                    }
+                    if (ev.getAction() == KeyEvent.ACTION_UP) {
+                        final Activity leaving = activity;
+                        leaving.getWindow().getDecorView().postDelayed(new Runnable() {
+                            @Override public void run() {
+                                leaving.overridePendingTransition(0, 0);
+                                leaving.finish();
+                            }
+                        }, 180L);
+                    }
                     return true;
                 }
                 if (cls.contains("easy4ip.MainActivity") && ev.getAction() == KeyEvent.ACTION_UP) {

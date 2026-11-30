@@ -23,13 +23,13 @@ No agent, no root, no "set as default HOME" step. BACK and HOME behave like a no
 - **REA / jadx** reads the original APK statically. The real sizing bug was found in `DeviceSmallItem.setLayoutParam()`: `width = (screenWidth - 20dp)/2; height = width*9/16`.
 - **Manifest + resource patches** make every activity `sensorLandscape`, hide the phone-only header/tab bar, and give the camera preview the whole screen.
 - **`TvMouse`** (this repo's Java source) is compiled to `classes9.dex` and loaded from `Easy4ipApplication`. It wraps `Window.Callback` and adds a cursor overlay on **every** Activity:
-  - one short DPAD press = **20px**, holding a direction accelerates per display frame (0.8→1.9 × screen width per second), release stops at once;
+  - one short DPAD press = **10px**, holding a direction accelerates per display frame (0.8→1.9 × screen width per second), release stops at once;
   - the cursor only repaints its own dirty rects (`postOnAnimation` + partial `invalidate`);
   - holding UP/DOWN at the top/bottom edge scrolls the page continuously (one swipe every 90 ms);
   - on the live view the cursor **hides after 2.5 s** and comes back on the next DPAD/OK;
   - OK taps at the cursor, long-press + DPAD drags, BACK returns from live to the front door.
 - **Front door fit**: after the app's own restart the camera card content is clamped to the visible height of `device_list` (16 px bottom margin), so the card no longer runs past the bottom edge of the TV.
-- **Splash blackout**: leaving the live view makes KBONE restart itself through `SplashActivity` with `CLEAR_TASK`. On that restart (front door already shown once) the splash window is painted black, so the portrait splash layout never flashes.
+- **White transitions**: BACK on the live view hides the video surface, covers the window in white and finishes 180 ms later, so the white frame reaches the screen before the surface is released. The front door is then covered in white for 700 ms while its camera preview reconnects, and a restart through `SplashActivity` (`CLEAR_TASK`) is painted white too, so no black frame appears.
 
 ## Updating only the mouse (fast path)
 
@@ -52,9 +52,9 @@ Keep `keystore/debug.jks` (gitignored): Android only allows an in-place update w
 Behaviour, not a unit test:
 
 - home camera preview and live view fill 1920×1080, and the front-door camera card stays inside the screen (rounded bottom edge visible);
-- virtual cursor moves with DPAD in 20 px steps, accelerates while held, taps with OK, long-press drags, edge scrolls both ways;
+- virtual cursor moves with DPAD in 10 px steps, accelerates while held, taps with OK, long-press drags, edge scrolls both ways;
 - cursor auto-hides on the live view after 2.5 s without input and reappears on DPAD/OK;
-- BACK on live returns to the front door without the portrait splash (brief black frame only);
+- BACK on live returns to the front door without a black frame and without the portrait splash;
 - BACK: live view → front door → TV launcher; HOME → TV launcher (default HOME is never changed by this patch);
 - camera online and stream playing.
 
@@ -62,7 +62,7 @@ Behaviour, not a unit test:
 
 | Device | Android | Result |
 |---|---|---|
-| Xiaomi A43 Pro (MiTV-MOOR2) | 11 | full-screen live view, virtual mouse, camera online; front-door card fitted, splash blacked out on BACK |
+| Xiaomi A43 Pro (MiTV-MOOR2) | 11 | full-screen live view, virtual mouse, camera online; front-door card fitted, white frame on BACK instead of black |
 | Sony BRAVIA 4K GB ATV3 | 9 | same; runtime portrait override in `MediaPlayBaseFragment.h1()` neutered |
 
 ## Commands

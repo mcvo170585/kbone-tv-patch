@@ -53,7 +53,7 @@ Compiled from `src/com/kbvision/android/kbone/TvMouse.java`; added to the rebuil
 
 - `Application.ActivityLifecycleCallbacks` installs a `Window.Callback` proxy and a full-screen
   `CursorView` overlay on **every** Activity of the app (login, home, device list, live view).
-- One short DPAD press moves the cursor **20px** (fixed, not density-scaled); the same press
+- One short DPAD press moves the cursor **10px** (fixed, not density-scaled); the same press
   starts a frame loop that accelerates while the key is held: 0.80×screen-width px/s up to
   1.90×screen-width px/s, +0.50×screen-width px/s². Releasing stops immediately.
 - The loop runs on `View.postOnAnimation` (one step per display frame) and invalidates only the
@@ -64,9 +64,14 @@ Compiled from `src/com/kbvision/android/kbone/TvMouse.java`; added to the rebuil
 - On the live-view screen (`*MediaPlay*`) the cursor **hides itself after 2.5s without input** and
   reappears on the next DPAD/OK press; every other screen keeps it visible.
 - BACK on live view is consumed on both DOWN and UP and only calls `finish()`.
+- BACK on the live view consumes the key so the app's own leave-live routine is skipped, hides the
+  video `SurfaceView`/`TextureView`, covers the window in white and finishes **180 ms later**, so the
+  white frame actually reaches the screen before the surface is released.
+- When the front door resumes after live, it is covered in white for 700 ms while its camera preview
+  surface reconnects, so the disconnected (black) preview is never visible.
 - The app still restarts itself through `SplashActivity` (`CLEAR_TASK`) after live ends; on such a
-  restart (front door already shown once) the splash window is painted black instead of the
-  portrait splash layout.
+  restart (front door already shown once) the splash content is covered in white instead of hiding
+  the decor view, which some TVs render as a black window.
 - On the front door, every camera card's `content` is clamped to the visible height of
   `device_list` (16px bottom margin), so the card no longer runs past the bottom of the TV.
 - When `EditText` has focus, all key events are delegated to the original callback so the IME still works.
